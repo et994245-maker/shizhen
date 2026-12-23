@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23266af8'/%3E%3Cpath d='M9 6l8 6-8 6z' fill='white'/%3E%3C/svg%3E">
+  <title>拾帧 · 提取视频、图片与正文</title>
+  <link rel="stylesheet" href="/style.css?v=alpine-2">
+  <meta name="color-scheme" content="light dark">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("shizhen-theme") || "light"; } catch {} </script>
+  <script src="/app.js?v=alpine-3" defer></script>
+  <script type="module" src="/glass.js?v=alpine-2"></script>
+</head>
+<body>
+  <img class="scene" src="/lake.webp" alt="" fetchpriority="high" width="1586" height="992">
+  <header class="top">
+    <a class="brand" href="/" aria-label="拾帧首页">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><path d="M11 5H8a3 3 0 0 0-3 3v3m16-6h3a3 3 0 0 1 3 3v3M5 21v3a3 3 0 0 0 3 3h3m10 0h3a3 3 0 0 0 3-3v-3"/><path fill="currentColor" stroke="none" d="M12 10.7a1 1 0 0 1 1.5-.87l9.1 5.3a1 1 0 0 1 0 1.74l-9.1 5.3a1 1 0 0 1-1.5-.87Z"/></svg>
+      </span>
+      拾帧 <small>SHIZHEN</small>
+    </a>
+    <nav class="top-actions" aria-label="站点操作">
+      <button id="guide" type="button" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2.5-10-1v14c4-1.5 7-1 10 1 3-2 6-2.5 10-1V5c-4-1.5-7-1-10 1Zm0 0v14"/></svg>
+        使用说明
+      </button>
+      <button id="theme" type="button" aria-label="切换深色模式" title="切换深色模式">
+        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a8.5 8.5 0 0 1-11-11 8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <div class="workspace">
+      <section class="hero" aria-labelledby="page-title">
+        <h1 id="page-title">提取视频、图片与正文</h1>
+        <p class="intro">一条公开链接，轻松预览、下载与复制</p>
+      </section>
+      <section class="panel" data-optics="panel" aria-label="提取内容">
+        <form id="extract">
+          <div class="input-row">
+            <div class="link-field">
+              <svg class="link-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6M10 6l2.4-2.4a5.66 5.66 0 0 1 8 8L18 14m-4 4-2.4 2.4a5.66 5.66 0 0 1-8-8L6 10"/></svg>
+              <input id="url" type="text" inputmode="text" enterkeyhint="go" aria-label="作品链接或分享文案" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="粘贴作品链接或分享文案" aria-describedby="platform-hint" required maxlength="8192">
+              <button type="button" id="clear" aria-label="清空链接" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+              </button>
+              <button type="button" id="paste">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="5" rx="2"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></svg>粘贴
+              </button>
+            </div>
+            <button id="submit" type="submit">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M2 12h20"/></svg>
+              <span id="submit-label">解析内容</span>
+            </button>
+          </div>
+          <div class="form-actions">
+            <button type="button" id="support-link" aria-haspopup="dialog">
+              <span class="platform-icons" aria-hidden="true">
+              <svg class="logo-tiktok" viewBox="0 0 24 24"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
+              <svg class="logo-instagram" viewBox="0 0 24 24"><path d="M7.0301.084c-1.2768.0602-2.1487.264-2.911.5634-.7888.3075-1.4575.72-2.1228 1.3877-.6652.6677-1.075 1.3368-1.3802 2.127-.2954.7638-.4956 1.6365-.552 2.914-.0564 1.2775-.0689 1.6882-.0626 4.947.0062 3.2586.0206 3.6671.0825 4.9473.061 1.2765.264 2.1482.5635 2.9107.308.7889.72 1.4573 1.388 2.1228.6679.6655 1.3365 1.0743 2.1285 1.38.7632.295 1.6361.4961 2.9134.552 1.2773.056 1.6884.069 4.9462.0627 3.2578-.0062 3.668-.0207 4.9478-.0814 1.28-.0607 2.147-.2652 2.9098-.5633.7889-.3086 1.4578-.72 2.1228-1.3881.665-.6682 1.0745-1.3378 1.3795-2.1284.2957-.7632.4966-1.636.552-2.9124.056-1.2809.0692-1.6898.063-4.948-.0063-3.2583-.021-3.6668-.0817-4.9465-.0607-1.2797-.264-2.1487-.5633-2.9117-.3084-.7889-.72-1.4568-1.3876-2.1228C21.2982 1.33 20.628.9208 19.8378.6165 19.074.321 18.2017.1197 16.9244.0645 15.6471.0093 15.236-.005 11.977.0014 8.718.0076 8.31.0215 7.0301.0839m.1402 21.6932c-1.17-.0509-1.8053-.2453-2.2287-.408-.5606-.216-.96-.4771-1.3819-.895-.422-.4178-.6811-.8186-.9-1.378-.1644-.4234-.3624-1.058-.4171-2.228-.0595-1.2645-.072-1.6442-.079-4.848-.007-3.2037.0053-3.583.0607-4.848.05-1.169.2456-1.805.408-2.2282.216-.5613.4762-.96.895-1.3816.4188-.4217.8184-.6814 1.3783-.9003.423-.1651 1.0575-.3614 2.227-.4171 1.2655-.06 1.6447-.072 4.848-.079 3.2033-.007 3.5835.005 4.8495.0608 1.169.0508 1.8053.2445 2.228.408.5608.216.96.4754 1.3816.895.4217.4194.6816.8176.9005 1.3787.1653.4217.3617 1.056.4169 2.2263.0602 1.2655.0739 1.645.0796 4.848.0058 3.203-.0055 3.5834-.061 4.848-.051 1.17-.245 1.8055-.408 2.2294-.216.5604-.4763.96-.8954 1.3814-.419.4215-.8181.6811-1.3783.9-.4224.1649-1.0577.3617-2.2262.4174-1.2656.0595-1.6448.072-4.8493.079-3.2045.007-3.5825-.006-4.848-.0608M16.953 5.5864A1.44 1.44 0 1 0 18.39 4.144a1.44 1.44 0 0 0-1.437 1.4424M5.8385 12.012c.0067 3.4032 2.7706 6.1557 6.173 6.1493 3.4026-.0065 6.157-2.7701 6.1506-6.1733-.0065-3.4032-2.771-6.1565-6.174-6.1498-3.403.0067-6.156 2.771-6.1496 6.1738M8 12.0077a4 4 0 1 1 4.008 3.9921A3.9996 3.9996 0 0 1 8 12.0077"/></svg>
+              <svg class="logo-x" viewBox="0 0 24 24"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg>
+              <svg class="logo-telegram" viewBox="0 0 24 24"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+              <svg class="logo-youtube" viewBox="0 0 24 24"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+              <svg class="logo-bilibili" viewBox="0 0 24 24"><path d="M17.813 4.653h.854c1.51.054 2.769.578 3.773 1.574 1.004.995 1.524 2.249 1.56 3.76v7.36c-.036 1.51-.556 2.769-1.56 3.773s-2.262 1.524-3.773 1.56H5.333c-1.51-.036-2.769-.556-3.773-1.56S.036 18.858 0 17.347v-7.36c.036-1.511.556-2.765 1.56-3.76 1.004-.996 2.262-1.52 3.773-1.574h.774l-1.174-1.12a1.234 1.234 0 0 1-.373-.906c0-.356.124-.658.373-.907l.027-.027c.267-.249.573-.373.92-.373.347 0 .653.124.92.373L9.653 4.44c.071.071.134.142.187.213h4.267a.836.836 0 0 1 .16-.213l2.853-2.747c.267-.249.573-.373.92-.373.347 0 .662.151.929.4.267.249.391.551.391.907 0 .355-.124.657-.373.906zM5.333 7.24c-.746.018-1.373.276-1.88.773-.506.498-.769 1.13-.786 1.894v7.52c.017.764.28 1.395.786 1.893.507.498 1.134.756 1.88.773h13.334c.746-.017 1.373-.275 1.88-.773.506-.498.769-1.129.786-1.893v-7.52c-.017-.765-.28-1.396-.786-1.894-.507-.497-1.134-.755-1.88-.773zM8 11.107c.373 0 .684.124.933.373.25.249.383.569.4.96v1.173c-.017.391-.15.711-.4.96-.249.25-.56.374-.933.374s-.684-.125-.933-.374c-.25-.249-.383-.569-.4-.96V12.44c0-.373.129-.689.386-.947.258-.257.574-.386.947-.386zm8 0c.373 0 .684.124.933.373.25.249.383.569.4.96v1.173c-.017.391-.15.711-.4.96-.249.25-.56.374-.933.374s-.684-.125-.933-.374c-.25-.249-.383-.569-.4-.96V12.44c.017-.391.15-.711.4-.96.249-.249.56-.373.933-.373Z"/></svg>
+              </span>
+              <span id="platform-hint" aria-live="polite">支持平台</span>
+              <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
+            <button type="button" id="demo"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path fill="currentColor" stroke="none" d="M10 7.7v8.6l6.8-4.3Z"/></svg>试用示例</button>
+          </div>
+        </form>
+        <div class="status-row"><p id="status" role="status" hidden></p><button id="retry" type="button" hidden>重试解析</button><a id="open-source" target="_blank" rel="noopener noreferrer" hidden>在抖音打开</a></div>
+        <progress id="extract-progress" class="wait-progress" aria-label="媒体提取进度" hidden></progress>
+      </section>
+    </div>
+    <section class="results" aria-label="提取结果">
+      <div id="result-tools" class="result-tools" hidden>
+        <div><span id="result-platform"></span><span id="result-count" role="status"></span></div>
+        <button id="next-link" type="button">换个链接</button>
+      </div>
+      <section id="post-text" aria-label="X 正文" hidden></section>
+      <div id="album" hidden></div>
+      <div id="single-preview" hidden></div>
+      <div id="result" hidden>
+        <div class="details"><strong id="filename"></strong><span id="meta"></span></div>
+        <div id="video-save-area"><button id="copy" type="button">复制直链</button><a id="download" data-video-download>下载到文件</a></div>
+      </div>
+    </section>
+    <details class="formats download-tasks" hidden>
+      <summary>下载状态</summary>
+      <p id="task-state" class="support-details" role="status">等待下载</p>
+    </details>
+  </main>
+  <dialog id="formats" aria-labelledby="help-title">
+    <div class="viewer-header">
+      <h2 id="help-title">支持平台</h2>
+      <form method="dialog"><button aria-label="关闭说明">关闭</button></form>
+    </div>
+    <div class="guide-text">
+      <ol>
+        <li>在作品的分享菜单中选择「复制链接」。</li>
+        <li>粘贴链接或整段分享文案，点击「解析内容」。</li>
+        <li>预览后可以下载文件、选择图片打包或复制 X 正文。手机保存视频时，先点「存到相册」，再从系统分享菜单选择「存储视频」。</li>
+      </ol>
+      <h3>支持平台与格式</h3>
+    </div>
+      <div class="support-details">
+        <dl class="platform-list">
+          <div><dt>直接提取</dt><dd id="verified-platforms">公开的 HTTPS 视频和图片直链，以及 Telegram、抖音、TikTok、Instagram、Bluesky 和 Internet Archive 的部分公开作品。</dd></div>
+          <div><dt>部分作品</dt><dd id="experimental-platforms">X 支持部分公开帖子的正文、文章及媒体。快手、Facebook、Pinterest、Reddit 和指定 PeerTube 实例的解析取决于来源，部分作品可能无法获取。YouTube、哔哩哔哩提供公开作品的官方播放器入口。</dd></div>
+          <div><dt>暂不支持</dt><dd>需要登录、私密或使用 DRM 加密的流，以及没有提取适配且未提供公开媒体文件的页面。</dd></div>
+        </dl>
+        <p>视频支持 MP4、WEBM、MOV、M4V、OGV 和 MKV。单文件最多 500 MB，清晰度以来源提供的版本为准。</p>
+        <p>X 内容通过 FxTwitter 或 VXTwitter 公开索引读取。部分抖音和 TikTok 链接会发给第三方解析服务。部分平台使用拾帧旧站解析服务。</p>
+      </div>
+  </dialog>
+  <dialog id="photo-viewer" aria-labelledby="photo-title">
+    <div class="viewer-header">
+      <strong id="photo-title"></strong>
+      <button id="photo-close" type="button" autofocus>关闭</button>
+    </div>
+    <div class="viewer-image">
+      <img id="photo-large" alt="">
+      <div id="photo-error" class="preview-recovery" hidden><p role="status">图片暂时无法预览。你可以重试或下载原图。</p><button id="photo-retry" type="button">重试图片</button></div>
+    </div>
+    <div class="viewer-actions">
+      <button id="photo-prev" type="button">上一张</button>
+      <a id="photo-download">下载图片</a>
+      <button id="photo-next" type="button">下一张</button>
+    </div>
+  </dialog>
+  <div id="download-status" hidden>
+    <svg class="toast-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
+    <p id="download-message" role="status" aria-atomic="true"></p>
+    <progress id="download-progress" class="wait-progress" aria-label="等待下载请求"></progress>
+  </div>
+</body>
+</html>
