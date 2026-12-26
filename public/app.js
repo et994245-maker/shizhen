@@ -117,6 +117,24 @@ function showStatus(message, error = false, retryable = false) {
 }
 
 const pendingPreviews = new WeakMap();
+const proxyPreferredHosts = new Set();
+const cancelPreviewTimers = new Set();
+const directPreviewTimeoutMs = 2200;
+const preloadedPhotos = new Set();
+
+function urlHost(link) {
+  try { return new URL(link, location.href).hostname; } catch { return ''; }
+}
+
+function isSameOriginProxy(link) {
+  try {
+    const parsed = new URL(link, location.href);
+    return parsed.origin === location.origin && parsed.pathname === '/api/download';
+  } catch {
+    return false;
+  }
+}
+
 const previewObserver = typeof IntersectionObserver === 'function'
   ? new IntersectionObserver((entries, observer) => {
       for (const entry of entries) {
@@ -127,18 +145,29 @@ const previewObserver = typeof IntersectionObserver === 'function'
         pendingPreviews.delete(media);
         load?.();
       }
-    }, { rootMargin: '96px' })
+    }, { rootMargin: '450px' })
   : null;
 
 function imageThumbnail(file) {
   if (file.thumbnail) return file.thumbnail;
-  const url = new URL(file.url);
-  if (url.origin !== 'https://pbs.twimg.com' || !url.pathname.startsWith('/media/')) return null;
-  url.searchParams.set('name', 'small');
-  return url.href;
+  let url;
+  try { url = new URL(file.url); } catch { return null; }
+  if (url.origin === 'https://pbs.twimg.com' && url.pathname.startsWith('/media/')) {
+    url.searchParams.set('name', 'small');
+    return url.href;
+  }
+  if (url.hostname === 'cdn.bsky.app' && url.pathname.startsWith('/img/feed_fullsize/')) {
+    url.pathname = url.pathname.replace('/img/feed_fullsize/', '/img/feed_thumbnail/');
+    return url.href;
+  }
+  if (url.hostname === 'i.pinimg.com' && url.pathname.startsWith('/originals/')) {
+    url.pathname = url.pathname.replace('/originals/', '/474x/');
+    return url.href;
+  }
+  return null;
 }
 
-function mediaPreview(kind, label, src, thumbnail = null, fallback = null) {
+function mediaPreview(kind, label, src, thumbnail = null, fallback = null, { highPriority = false } = {}) {
   const frame = document.createElement('div');
   frame.className = 'media-preview';
   const isImage = kind === 'image';
@@ -152,6 +181,7 @@ function mediaPreview(kind, label, src, thumbnail = null, fallback = null) {
     frame.append(pending);
     media.alt = label;
     media.decoding = 'async';
+    if (highPriority) media.fetchPriority = 'high';
     const recovery = document.createElement('div');
     recovery.className = 'preview-recovery';
     recovery.hidden = true;
@@ -162,39 +192,90 @@ function mediaPreview(kind, label, src, thumbnail = null, fallback = null) {
     retryImage.textContent = '重试图片';
     recovery.append(message, retryImage);
     frame.append(recovery);
-    const sources = [...new Set([thumbnail, src, fallback].filter(Boolean))];
+
+    const directCandidates = [...new Set([thumbnail, fallback].filter(Boolean))];
+    const proxyThumb = thumbnail && thumbnail !== fallback && isSameOriginProxy(src)
+      ? '/api/download?' + new URLSearchParams({ url: thumbnail, social: '1', preview: '1' })
+      : null;
+    const proxyCandidates = [...new Set([proxyThumb, src].filter(Boolean))];
+    const primaryDirectHost = urlHost(directCandidates[0] || '');
+
+    const buildSources = () => {
+      const preferProxy = primaryDirectHost && proxyPreferredHosts.has(primaryDirectHost);
+      return preferProxy
+        ? [...new Set([...proxyCandidates, ...directCandidates])]
+        : [...new Set([...directCandidates, ...proxyCandidates])];
+    };
+
+    let sources = buildSources();
     let position = 0;
     let retried = false;
-    const start = url => {
-      media.hidden = false;
-      recovery.hidden = true;
-      frame.append(pending);
-      pending.textContent = '加载预览中…';
-      media.src = url;
+    let stallTimer;
+    let activeDirect = false;
+    let activeHost = '';
+
+    const clearStall = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
     };
-    media.addEventListener('load', () => pending.remove());
-    media.addEventListener('error', () => {
+    cancelPreviewTimers.add(clearStall);
+
+    const advance = () => {
+      clearStall();
+      if (activeDirect && activeHost) proxyPreferredHosts.add(activeHost);
       const next = sources[++position];
       if (next) return start(next);
       if (!retried) {
         retried = true;
         pending.textContent = '正在重试…';
-        setTimeout(() => {
-          if (frame.isConnected) start(src + '&retry=1');
+        stallTimer = setTimeout(() => {
+          stallTimer = undefined;
+          if (frame.isConnected) start(src + (src.includes('?') ? '&' : '?') + 'retry=1');
         }, 450);
         return;
       }
       pending.remove();
       media.hidden = true;
       recovery.hidden = false;
+    };
+
+    const start = url => {
+      clearStall();
+      media.hidden = false;
+      recovery.hidden = true;
+      if (!pending.isConnected) frame.append(pending);
+      pending.textContent = '加载预览中…';
+      activeDirect = !isSameOriginProxy(url);
+      activeHost = activeDirect ? urlHost(url) : '';
+      if (activeDirect && proxyCandidates.length) {
+        stallTimer = setTimeout(() => {
+          stallTimer = undefined;
+          if (!frame.isConnected || (media.complete && media.naturalWidth > 0)) return;
+          advance();
+        }, directPreviewTimeoutMs);
+      }
+      media.src = url;
+    };
+
+    media.addEventListener('load', () => {
+      clearStall();
+      pending.remove();
     });
+    media.addEventListener('error', advance);
     retryImage.addEventListener('click', event => {
       event.stopPropagation();
+      sources = [...proxyCandidates, ...directCandidates];
       position = 0;
       retried = false;
-      start(src + '&retry=' + Date.now());
+      start(src + (src.includes('?') ? '&' : '?') + 'retry=' + Date.now());
     });
-    lazyLoad = () => start(sources[position]);
+    lazyLoad = () => {
+      sources = buildSources();
+      position = 0;
+      start(sources[0]);
+    };
   } else {
     media.controls = true;
     media.playsInline = true;
@@ -251,26 +332,82 @@ function showResultTools(text) {
   resultTools.hidden = false;
 }
 
+let photoStallTimer;
+function clearPhotoStall() {
+  if (photoStallTimer) {
+    clearTimeout(photoStallTimer);
+    photoStallTimer = undefined;
+  }
+}
+
+function preferredPhotoUrl(photo) {
+  if (!photo) return '';
+  const host = urlHost(photo.original || '');
+  return photo.original && (!host || !proxyPreferredHosts.has(host)) ? photo.original : photo.preview;
+}
+
+function preloadAdjacentPhotos(index) {
+  for (const neighbor of [index + 1, index - 1]) {
+    const item = gallery[neighbor];
+    if (!item) continue;
+    const target = preferredPhotoUrl(item);
+    if (!target || preloadedPhotos.has(target)) continue;
+    if (preloadedPhotos.size >= 60) preloadedPhotos.clear();
+    preloadedPhotos.add(target);
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.src = target;
+  }
+}
+
 function selectPhoto(index, retry = false) {
   const photo = gallery[index];
   if (!photo) return;
+  clearPhotoStall();
   currentPhoto = index;
   photoTitle.textContent = '图片 ' + (index + 1) + ' / ' + gallery.length;
   photoLarge.alt = photo.label;
+  photoLarge.referrerPolicy = 'no-referrer';
   photoLarge.hidden = false;
   photoError.hidden = true;
-  photoLarge.src = retry ? photo.preview + '&retry=' + Date.now() : photo.preview;
+  if (retry) {
+    photoLarge.src = photo.preview + '&retry=' + Date.now();
+  } else {
+    const primary = preferredPhotoUrl(photo);
+    if (!isSameOriginProxy(primary) && photo.preview) {
+      const host = urlHost(primary);
+      photoStallTimer = setTimeout(() => {
+        photoStallTimer = undefined;
+        if (!viewer.open || currentPhoto !== index || (photoLarge.complete && photoLarge.naturalWidth > 0)) return;
+        if (host) proxyPreferredHosts.add(host);
+        photoLarge.src = photo.preview;
+      }, directPreviewTimeoutMs);
+    }
+    photoLarge.src = primary;
+  }
   photoDownload.href = photo.download;
   photoPrev.disabled = index === 0;
   photoNext.disabled = index === gallery.length - 1;
+  preloadAdjacentPhotos(index);
 }
 
+photoLarge.addEventListener('load', clearPhotoStall);
 photoLarge.addEventListener('error', () => {
+  clearPhotoStall();
   if (!viewer.open) return;
   const photo = gallery[currentPhoto];
-  if (photo?.original && photoLarge.src !== photo.original) {
-    photoLarge.src = photo.original;
-    return;
+  if (photo) {
+    const current = photoLarge.src;
+    if (photo.original && current === photo.original && photo.preview && current !== photo.preview) {
+      const host = urlHost(photo.original);
+      if (host) proxyPreferredHosts.add(host);
+      photoLarge.src = photo.preview;
+      return;
+    }
+    if (photo.original && isSameOriginProxy(current) && !current.includes('retry=')) {
+      photoLarge.src = photo.original;
+      return;
+    }
   }
   photoLarge.hidden = true;
   photoError.hidden = false;
@@ -284,9 +421,15 @@ viewer.addEventListener('keydown', event => {
   event.preventDefault();
   selectPhoto(currentPhoto + (event.key === 'ArrowLeft' ? -1 : 1));
 });
-viewer.addEventListener('close', () => photoLarge.removeAttribute('src'));
+viewer.addEventListener('close', () => {
+  clearPhotoStall();
+  photoLarge.removeAttribute('src');
+});
 
 function clearPreviews() {
+  clearPhotoStall();
+  for (const clear of cancelPreviewTimers) clear();
+  cancelPreviewTimers.clear();
   cancelImagePreparation?.();
   cancelImagePreparation = undefined;
   for (const cancel of cancelFilePreparations) cancel();
@@ -763,7 +906,7 @@ function showAlbum(data) {
     });
     const preview = link.href + '&preview=1';
     if (file.kind === 'image') {
-      const frame = mediaPreview('image', file.label, preview, imageThumbnail(file), file.url);
+      const frame = mediaPreview('image', file.label, preview, imageThumbnail(file), file.url, { highPriority: index < 4 });
       const photoIndex = gallery.length;
       gallery.push({ label: file.label, preview, original: file.url, download: link.href });
       const zoom = document.createElement('button');

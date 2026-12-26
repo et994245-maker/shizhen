@@ -19,9 +19,15 @@ const proxiedHosts = new Set([
 ]);
 const telegramMediaHost = hostname => /^(?:[a-z0-9-]+\.)*(?:telesco\.pe|cdn-telegram\.org|telegram-cdn\.org)$/i.test(hostname);
 const proxy = process.env.SHIZHEN_HTTPS_PROXY;
-const proxyAgent = proxy ? new Agent({ proxyEnv: { HTTPS_PROXY: proxy } }) : undefined;
+const proxyAgent = proxy ? new Agent({ proxyEnv: { HTTPS_PROXY: proxy }, keepAlive: true, maxSockets: 64 }) : undefined;
 const maxMedia = 500 * 1024 ** 2;
 const maxArchive = 64 * 1024 ** 2;
+const maxCachedPreviewItem = 4 * 1024 ** 2;
+const maxCachedPreviewTotal = 32 * 1024 ** 2;
+const previewCacheTtlMs = 5 * 60 * 1000;
+const metaCacheTtlMs = 10 * 60 * 1000;
+const dnsCacheTtlMs = 60 * 1000;
+
 const types = new Map(Object.entries({
   'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
   'video/x-m4v': 'm4v', 'video/ogg': 'ogv', 'video/x-matroska': 'mkv',
@@ -57,12 +63,92 @@ const verifiedDouyinShorts = new Map([
 ]);
 const peerTubeHosts = new Set(['framatube.org', 'tube.tchncs.de', 'tilvids.com']);
 
+const dnsCache = new Map();
+const metaCache = new Map();
+const previewCache = new Map();
+let previewCacheBytes = 0;
+
 class RequestError extends Error {
   constructor(message, status = 400, code = 'invalid_url') {
     super(message);
     this.status = status;
     this.code = code;
   }
+}
+
+async function resolvePublicAddresses(hostname) {
+  const now = Date.now();
+  const cached = dnsCache.get(hostname);
+  if (cached && cached.expiresAt > now) return cached.addresses;
+  const addresses = await lookup(hostname, { all: true });
+  if (!addresses.length || addresses.some(({ address }) => ipaddr.process(address).range() !== 'unicast')) {
+    throw new RequestError('仅支持公开媒体链接。');
+  }
+  if (dnsCache.size >= 500) dnsCache.delete(dnsCache.keys().next().value);
+  dnsCache.set(hostname, { addresses, expiresAt: now + dnsCacheTtlMs });
+  return addresses;
+}
+
+const directKeepAliveAgent = new Agent({
+  keepAlive: true,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  timeout: 30_000,
+  lookup: (hostname, options, callback) => {
+    const clean = hostname.replace(/^\[|\]$/g, '');
+    resolvePublicAddresses(clean).then(
+      addresses => {
+        if (options?.all) callback(null, addresses);
+        else callback(null, addresses[0].address, addresses[0].family);
+      },
+      err => callback(err)
+    );
+  }
+});
+
+function getCachedMeta(href) {
+  const entry = metaCache.get(href);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    metaCache.delete(href);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedMeta(href, { type, format, bytes }) {
+  if (!format) return;
+  if (metaCache.size >= 500) metaCache.delete(metaCache.keys().next().value);
+  metaCache.set(href, { type, format, bytes, expiresAt: Date.now() + metaCacheTtlMs });
+}
+
+function getCachedPreview(href) {
+  const entry = previewCache.get(href);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    previewCache.delete(href);
+    previewCacheBytes -= entry.body.length;
+    return null;
+  }
+  previewCache.delete(href);
+  previewCache.set(href, entry);
+  return entry;
+}
+
+function setCachedPreview(href, { type, format, bytes, body }) {
+  if (!body || body.length > maxCachedPreviewItem) return;
+  const existing = previewCache.get(href);
+  if (existing) {
+    previewCache.delete(href);
+    previewCacheBytes -= existing.body.length;
+  }
+  while (previewCacheBytes + body.length > maxCachedPreviewTotal && previewCache.size) {
+    const [oldestKey, oldestVal] = previewCache.entries().next().value;
+    previewCache.delete(oldestKey);
+    previewCacheBytes -= oldestVal.body.length;
+  }
+  previewCache.set(href, { type, format, bytes: bytes || body.length, body, expiresAt: Date.now() + previewCacheTtlMs });
+  previewCacheBytes += body.length;
 }
 
 function publicUrl(value) {
@@ -99,20 +185,13 @@ async function upstream(url, { method = 'GET', range, signal } = {}) {
   for (let redirects = 0; redirects <= 5; redirects++) {
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     const agent = agentFor(hostname);
-    const addresses = agent ? [] : await lookup(hostname, { all: true });
-    if (!agent && (!addresses.length || addresses.some(({ address }) => ipaddr.process(address).range() !== 'unicast'))) {
-      throw new RequestError('仅支持公开媒体链接。');
-    }
+    if (!agent) await resolvePublicAddresses(hostname);
     const response = await new Promise((resolve, reject) => {
       const connection = httpsRequest(url, {
-        method, signal, headers: { 'User-Agent': 'Shizhen/1.0 (public media viewer)', ...(range ? { range } : {}) },
-        ...(agent ? { agent } : {
-          agent: false,
-          lookup: (_hostname, options, callback) => {
-            if (options.all) callback(null, addresses);
-            else callback(null, addresses[0].address, addresses[0].family);
-          }
-        })
+        method,
+        signal,
+        headers: { 'User-Agent': 'Shizhen/1.0 (public media viewer)', ...(range ? { range } : {}) },
+        agent: agent || directKeepAliveAgent
       }, resolve);
       connection.on('error', reject);
       connection.end();
@@ -319,27 +398,77 @@ async function downloadDouyin(input, out, url, playback, signal) {
 
 async function downloadDouyinPhoto(input, out, url, photo, signal) {
   const head = input.method === 'HEAD';
+  const isPreview = url.searchParams.has('preview') && url.searchParams.get('preview') !== '0';
+  if (head) {
+    const cachedMeta = getCachedMeta(photo.href);
+    if (cachedMeta) {
+      const headers = {
+        'Content-Type': cachedMeta.type,
+        'X-Content-Type-Options': 'nosniff',
+        'X-Media-Format': cachedMeta.format
+      };
+      if (cachedMeta.bytes) {
+        headers['Content-Length'] = String(cachedMeta.bytes);
+        headers['X-Media-Bytes'] = String(cachedMeta.bytes);
+      }
+      if (!isPreview) headers['Content-Disposition'] = 'attachment; filename="douyin.' + cachedMeta.format + '"';
+      out.writeHead(200, headers);
+      out.end();
+      return true;
+    }
+  } else if (isPreview) {
+    const cached = getCachedPreview(photo.href);
+    if (cached) {
+      out.writeHead(200, {
+        'Content-Type': cached.type,
+        'Content-Length': String(cached.body.length),
+        'X-Content-Type-Options': 'nosniff',
+        'X-Media-Format': cached.format,
+        'X-Media-Bytes': String(cached.bytes),
+        'Cache-Control': 'public, max-age=600'
+      });
+      out.end(cached.body);
+      return true;
+    }
+  }
   const res = await fetch(photo, { redirect: 'error', method: input.method, signal: timeoutSignal(signal, 15000) });
   const type = res.headers.get('content-type')?.split(';')[0];
   const formats = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/avif': 'avif' };
   const format = Object.hasOwn(formats, type) ? formats[type] : null;
   const length = res.headers.get('content-length');
-  if (!res.ok || !format || Number(length) > 32 * 1024 ** 2) {
+  const bytes = Number(length) || 0;
+  if (!res.ok || !format || bytes > 32 * 1024 ** 2) {
     await res.body?.cancel();
     return false;
   }
+  setCachedMeta(photo.href, { type, format, bytes });
   const headers = { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'X-Media-Format': format };
   if (length) {
     headers['Content-Length'] = length;
     headers['X-Media-Bytes'] = length;
   }
-  if (!url.searchParams.has('preview')) headers['Content-Disposition'] = 'attachment; filename="douyin.' + format + '"';
-  out.writeHead(200, headers);
+  if (isPreview) headers['Cache-Control'] = 'public, max-age=600';
+  else headers['Content-Disposition'] = 'attachment; filename="douyin.' + format + '"';
   if (head || !res.body) {
     await res.body?.cancel();
+    out.writeHead(200, headers);
     out.end();
     return true;
   }
+  if (isPreview && (!bytes || bytes <= maxCachedPreviewItem)) {
+    const data = await readLimited(Readable.fromWeb(res.body), maxCachedPreviewItem).catch(() => null);
+    if (data) {
+      setCachedMeta(photo.href, { type, format, bytes: data.length });
+      setCachedPreview(photo.href, { type, format, bytes: data.length, body: data });
+      headers['Content-Length'] = String(data.length);
+      headers['X-Media-Bytes'] = String(data.length);
+      out.writeHead(200, headers);
+      out.end(data);
+      return true;
+    }
+    return false;
+  }
+  out.writeHead(200, headers);
   await pipeline(Readable.fromWeb(res.body), limit(32 * 1024 ** 2), out);
   return true;
 }
@@ -589,7 +718,12 @@ async function extract(url, signal) {
     const images = embed?.images ?? embed?.media?.images;
     const files = (images ?? []).filter(image => {
       try { return publicUrl(image.fullsize).hostname === 'cdn.bsky.app'; } catch { return false; }
-    }).map((image, i) => ({ kind: 'image', label: '图片 ' + (i + 1), url: image.fullsize }));
+    }).map((image, i) => ({
+      kind: 'image',
+      label: '图片 ' + (i + 1),
+      url: image.fullsize,
+      ...(typeof image.thumb === 'string' && httpsURL(image.thumb)?.hostname === 'cdn.bsky.app' ? { thumbnail: image.thumb } : {})
+    }));
     if (files.length) return { platform: 'Bluesky', files };
     throw new RequestError('这个 Bluesky 帖子没有可下载的公开图片。', 422, 'unsupported');
   }
@@ -632,14 +766,50 @@ async function extract(url, signal) {
 
 async function download(url, options, out) {
   const head = options.method === 'HEAD';
+  const cacheKey = url.href;
+  if (head) {
+    const cachedMeta = getCachedMeta(cacheKey);
+    if (cachedMeta) {
+      const headers = {
+        'Content-Type': cachedMeta.type,
+        'X-Content-Type-Options': 'nosniff',
+        'X-Media-Format': cachedMeta.format
+      };
+      if (cachedMeta.bytes) {
+        headers['X-Media-Bytes'] = String(cachedMeta.bytes);
+        headers['content-length'] = String(cachedMeta.bytes);
+      }
+      if (options.preview && cachedMeta.type.startsWith('image/')) headers['Cache-Control'] = 'public, max-age=600';
+      else if (!options.preview) headers['Content-Disposition'] = 'attachment; filename="shizhen.' + cachedMeta.format + '"';
+      out.writeHead(200, headers);
+      return out.end();
+    }
+  } else if (options.preview && !options.range) {
+    const cached = getCachedPreview(cacheKey);
+    if (cached) {
+      out.writeHead(200, {
+        'Content-Type': cached.type,
+        'Content-Length': String(cached.body.length),
+        'X-Content-Type-Options': 'nosniff',
+        'X-Media-Format': cached.format,
+        'X-Media-Bytes': String(cached.bytes),
+        'Cache-Control': 'public, max-age=600'
+      });
+      return out.end(cached.body);
+    }
+  }
+
   // Catbox returns a zero Content-Length on HEAD, but reports the file size for byte ranges.
   const probe = head && url.hostname === 'files.catbox.moe';
   const { response, url: resolvedUrl } = await upstream(url, probe ? { ...options, method: 'GET', range: 'bytes=0-31' } : options);
   try {
     const { type, format, bytes } = media(response, resolvedUrl);
+    const isImage = type.startsWith('image/');
+    setCachedMeta(cacheKey, { type, format, bytes });
     const headers = { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'X-Media-Format': format };
     if (bytes) headers['X-Media-Bytes'] = String(bytes);
-    if (!options.preview) headers['Content-Disposition'] = 'attachment; filename="shizhen.' + format + '"';
+    if (options.preview && isImage) headers['Cache-Control'] = 'public, max-age=600';
+    else if (!options.preview) headers['Content-Disposition'] = 'attachment; filename="shizhen.' + format + '"';
     for (const name of ['content-length', 'content-range', 'accept-ranges']) {
       if (response.headers[name]) headers[name] = response.headers[name];
     }
@@ -648,9 +818,31 @@ async function download(url, options, out) {
       delete headers['content-length'];
       if (bytes) headers['content-length'] = String(bytes);
     }
+    if (head) {
+      out.writeHead(probe ? 200 : response.statusCode, headers);
+      return out.end();
+    }
+    if (options.preview && isImage && !options.range && response.statusCode === 200 && bytes > 0 && bytes <= maxCachedPreviewItem) {
+      const chunks = [];
+      let total = 0;
+      const tee = new Transform({
+        transform(chunk, _encoding, callback) {
+          total += chunk.length;
+          if (total <= maxCachedPreviewItem) chunks.push(chunk);
+          callback(null, chunk);
+        }
+      });
+      out.writeHead(200, headers);
+      await pipeline(response, limit(maxMedia), tee, out);
+      if (total > 0 && total <= maxCachedPreviewItem) {
+        const body = Buffer.concat(chunks);
+        setCachedMeta(cacheKey, { type, format, bytes: body.length });
+        setCachedPreview(cacheKey, { type, format, bytes: body.length, body });
+      }
+      return;
+    }
     out.writeHead(probe ? 200 : response.statusCode, headers);
-    if (head) out.end();
-    else await pipeline(response, limit(maxMedia), out);
+    await pipeline(response, limit(maxMedia), out);
   } finally {
     response.destroy();
   }
@@ -703,7 +895,12 @@ async function originalApi(input, out, url, signal, preReadBody) {
   }
   if (input.headers.range && url.pathname === '/api/download') headers.Range = input.headers.range;
   const response = await new Promise((resolve, reject) => {
-    const connection = httpsRequest(target, { method: input.method, headers, signal, agent: agentFor(target.hostname) }, resolve);
+    const connection = httpsRequest(target, {
+      method: input.method,
+      headers,
+      signal,
+      agent: agentFor(target.hostname) || directKeepAliveAgent
+    }, resolve);
     connection.on('error', reject);
     connection.end(body);
   });
@@ -726,6 +923,9 @@ async function originalApi(input, out, url, signal, preReadBody) {
       (url.pathname === '/api/download-images' && type === 'application/zip');
     if (!safeType) throw new RequestError('原版服务没有返回媒体或解析结果。', 502, 'unavailable');
     const result = { 'X-Content-Type-Options': 'nosniff' };
+    if (url.pathname === '/api/download' && url.searchParams.has('preview') && type?.startsWith('image/')) {
+      result['Cache-Control'] = 'public, max-age=600';
+    }
     for (const name of ['content-type', 'content-length', 'content-disposition', 'content-range', 'accept-ranges', 'content-encoding', 'x-media-bytes', 'x-media-format']) {
       if (response.headers[name]) result[name] = response.headers[name];
     }
@@ -804,15 +1004,16 @@ export function createAppServer({ useOriginalApi = legacyMode } = {}) {
             throw error;
           }
         }
-        if (useOriginalApi) {
-          try {
-            return await originalApi(input, out, url, signal);
-          } catch (error) {
-            if (out.headersSent) throw error;
-            return await download(playback, { method, range: input.headers.range, preview, signal }, out);
+        // Always try single-hop direct download first (with keep-alive & preview/meta cache)
+        // before falling back to the legacy compatibility service.
+        try {
+          return await download(playback, { method, range: input.headers.range, preview, signal }, out);
+        } catch (error) {
+          if (out.headersSent || !useOriginalApi || (error instanceof RequestError && error.status === 413)) {
+            throw error;
           }
+          return await originalApi(input, out, url, signal);
         }
-        return await download(playback, { method, range: input.headers.range, preview, signal }, out);
       }
       if (method === 'POST' && pathname === '/api/download-images') {
         const rawBody = await readLimited(input, 256 * 1024);
@@ -831,7 +1032,8 @@ export function createAppServer({ useOriginalApi = legacyMode } = {}) {
         const headers = {
           'Content-Type': type,
           'Content-Length': (await stat(file)).size,
-          'X-Content-Type-Options': 'nosniff'
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': pathname === '/' ? 'no-cache' : 'public, max-age=3600'
         };
         if (pathname === '/demo.mp4' && searchParams.get('download') === '1') {
           headers['Content-Disposition'] = 'attachment; filename="sample.mp4"';
