@@ -757,6 +757,7 @@ async function extract(url, signal) {
   try {
     const { type, bytes, format } = media(request.response, request.url);
     const resolved = request.url.href;
+    setCachedMeta(resolved, { type, format, bytes });
     if (type.startsWith('image/')) return { files: [{ kind: 'image', label: '图片', url: resolved }] };
     return { url: resolved, filename: 'video.' + format, format, bytes };
   } finally {
@@ -975,15 +976,27 @@ export function createAppServer({ useOriginalApi = legacyMode } = {}) {
         const targetUrl = publicUrl(searchParams.get('url'));
         const priority = await extractPriorityPlatforms(targetUrl, signal);
         if (priority) return json(out, 200, priority);
-        if (useOriginalApi) {
+        const standaloneDirect = Boolean(
+          embeddedPlayer(targetUrl) ||
+          targetUrl.hostname === 'bsky.app' ||
+          targetUrl.hostname === 'archive.org' ||
+          targetUrl.hostname === 'commons.wikimedia.org' ||
+          /\.(?:jpe?g|png|gif|webp|avif|mp4|webm|mov|m4v|ogv|mkv)$/i.test(targetUrl.pathname)
+        );
+        if (standaloneDirect || !useOriginalApi) {
           try {
-            return await originalApi(input, out, url, signal);
-          } catch (error) {
-            if (out.headersSent) throw error;
             return json(out, 200, await extract(targetUrl, signal));
+          } catch (error) {
+            if (out.headersSent || !useOriginalApi || (error instanceof RequestError && error.status === 413)) throw error;
+            return await originalApi(input, out, url, signal);
           }
         }
-        return json(out, 200, await extract(targetUrl, signal));
+        try {
+          return await originalApi(input, out, url, signal);
+        } catch (error) {
+          if (out.headersSent) throw error;
+          return json(out, 200, await extract(targetUrl, signal));
+        }
       }
       if ((method === 'GET' || method === 'HEAD') && pathname === '/api/download') {
         const playback = publicUrl(searchParams.get('url'));
