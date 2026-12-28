@@ -347,11 +347,20 @@ export async function convertVideoToGif(sourceUrl, { name = 'shizhen', onProgres
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
   video.preload = 'auto';
+  video.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+  document.body.append(video);
   video.src = blobUrl;
+  video.load();
 
   try {
     await waitEvent(video, 'loadeddata', 10000, signal);
+    if (video.readyState < 2) {
+      await video.play().catch(() => {});
+      video.pause();
+    }
     const srcW = video.videoWidth;
     const srcH = video.videoHeight;
     const rawDuration = video.duration;
@@ -396,6 +405,7 @@ export async function convertVideoToGif(sourceUrl, { name = 'shizhen', onProgres
     video.pause();
     video.removeAttribute('src');
     video.load();
+    video.remove();
     URL.revokeObjectURL(blobUrl);
   }
 }

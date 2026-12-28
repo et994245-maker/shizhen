@@ -538,7 +538,7 @@ function fileSaveActions(link, name, { auxiliary, image = false, gif = false, al
   const button = document.createElement('button');
   button.type = 'button';
   button.className = gif ? 'video-share-secondary' : 'video-save';
-  button.textContent = '存到相册';
+  button.textContent = gif ? '存 GIF 到相册' : '存到相册';
   const message = document.createElement('p');
   message.className = 'video-save-message';
   message.setAttribute('role', 'status');
@@ -581,7 +581,7 @@ function fileSaveActions(link, name, { auxiliary, image = false, gif = false, al
     progress.hidden = true;
     progress.removeAttribute('value');
     button.disabled = false;
-    button.textContent = '存到相册';
+    button.textContent = gif ? '存 GIF 到相册' : '存到相册';
     if (gifButton) {
       gifButton.disabled = false;
       gifButton.textContent = gif ? '下载 GIF 动图' : '转为 GIF';
@@ -676,26 +676,50 @@ function fileSaveActions(link, name, { auxiliary, image = false, gif = false, al
     const active = new AbortController();
     preparing = active;
     button.disabled = true;
-    button.textContent = '正在准备…';
+    button.textContent = gif ? '正在生成 GIF…' : '正在准备…';
     progress.hidden = false;
-    report('正在准备' + kind + '，请稍候…');
+    report(gif ? '正在生成标准 GIF 动图以存入相册…' : '正在准备' + kind + '，请稍候…');
     const url = new URL(link.href, location.href);
     if (url.pathname === '/demo.mp4') url.searchParams.delete('download');
     else if (url.origin === location.origin) url.searchParams.set('preview', '1');
     try {
-      const file = await prepareShareFile(url, {
-        extensions: image ? albumImageExtensions : albumVideoExtensions,
-        name: name.replace(/\.[^.]+$/, ''),
-        remaining: albumSizeLimit,
-        readError: image ? '暂时无法准备此图片。' : '暂时无法准备此视频，存相册支持 MP4、MOV 和 M4V。',
-        sizeError: kind + '超过 100 MB，建议先下载到文件。',
-        onProgress: (size, total) => {
-          if (preparing === active && total > 0) {
-            progress.max = total;
-            progress.value = size;
-          }
+      let file;
+      if (gif) {
+        if (readyGif) {
+          file = readyGif;
+        } else {
+          const { convertVideoToGif } = await import('/gif-encoder.js');
+          if (preparing !== active) return;
+          const converted = await convertVideoToGif(url.href, {
+            name: name.replace(/\.[^.]+$/, ''),
+            signal: active.signal,
+            onProgress: state => {
+              if (preparing !== active) return;
+              if (state.phase === 'encode' && state.total > 0) {
+                progress.max = state.total;
+                progress.value = state.current;
+                report('正在生成 GIF 动图 · ' + Math.round(state.ratio * 100) + '%');
+              }
+            }
+          });
+          file = converted.file;
+          readyGif = file;
         }
-      }, active.signal);
+      } else {
+        file = await prepareShareFile(url, {
+          extensions: image ? albumImageExtensions : albumVideoExtensions,
+          name: name.replace(/\.[^.]+$/, ''),
+          remaining: albumSizeLimit,
+          readError: image ? '暂时无法准备此图片。' : '暂时无法准备此视频，存相册支持 MP4、MOV 和 M4V。',
+          sizeError: kind + '超过 100 MB，建议先下载到文件。',
+          onProgress: (size, total) => {
+            if (preparing === active && total > 0) {
+              progress.max = total;
+              progress.value = size;
+            }
+          }
+        }, active.signal);
+      }
       if (preparing !== active) return;
       if (navigator.canShare && !navigator.canShare({ files: [file] })) {
         report('系统无法分享这个格式。' + manual);
@@ -703,7 +727,7 @@ function fileSaveActions(link, name, { auxiliary, image = false, gif = false, al
       }
       ready = file;
       button.textContent = '打开分享菜单';
-      report(kind + '已准备好。点「打开分享菜单」，再选「存储' + kind + '」。');
+      report(kind + '已准备好。点「打开分享菜单」，再选「存储' + (gif ? '图像' : kind) + '」。');
     } catch (error) {
       if (preparing === active) report((error.name === 'TimeoutError' ? '准备' + kind + '超时。' : error.message) + manual);
     } finally {
@@ -712,7 +736,7 @@ function fileSaveActions(link, name, { auxiliary, image = false, gif = false, al
         progress.hidden = true;
         progress.removeAttribute('value');
         button.disabled = false;
-        if (!ready) button.textContent = '存到相册';
+        if (!ready) button.textContent = gif ? '存 GIF 到相册' : '存到相册';
       }
     }
   });
@@ -1176,8 +1200,8 @@ function showAlbum(data) {
 function xPostFromLink(link) {
   const url = new URL(link);
   if (!/^(?:(?:www|m|mobile)\.)?(?:x|twitter)\.com$/.test(url.hostname)) return null;
-  const match = /^\/([\w]{1,15})\/status\/(\d{1,20})(?:\/(photo|video)\/([1-4]))?(?:\/|$)/.exec(url.pathname);
-  return match && { user: match[1], id: match[2], photoIndex: match[3] === 'photo' ? Number(match[4]) : 0 };
+  const match = /^\/(?:i\/web|([\w]{1,15}))\/status\/(\d{1,20})(?:\/(photo|video)\/([1-4]))?(?:\/|$)/.exec(url.pathname);
+  return match && { user: match[1] || 'i', id: match[2], photoIndex: match[3] === 'photo' ? Number(match[4]) : 0 };
 }
 
 function showPostText(content) {
@@ -1246,11 +1270,12 @@ async function resolveXInBrowser(post, signal) {
       let videos = 0;
       let gifs = 0;
       const files = (Array.isArray(candidates) ? candidates : []).flatMap(item => {
-        const isImage = ['photo', 'image'].includes(item?.type);
+        const itemType = String(item?.type || '').toLowerCase();
+        const isImage = ['photo', 'image'].includes(itemType);
         if (isImage) {
           pictures += 1;
           if (post.photoIndex && post.photoIndex !== pictures) return [];
-        } else if (post.photoIndex || !['video', 'gif', 'animated_gif'].includes(item?.type)) {
+        } else if (post.photoIndex || !['video', 'gif', 'animated_gif'].includes(itemType)) {
           return [];
         }
         try {
@@ -1262,7 +1287,9 @@ async function resolveXInBrowser(post, signal) {
             return [{ url: url.href, label: '图片 ' + pictures, kind: 'image' }];
           }
           if (url.origin !== 'https://video.twimg.com') return [];
-          const isGif = ['gif', 'animated_gif'].includes(item?.type) || url.pathname.startsWith('/tweet_video/');
+          const isGif = ['gif', 'animated_gif'].includes(itemType) ||
+            String(item?.format || '').toLowerCase() === 'gif' ||
+            url.pathname.includes('/tweet_video/');
           if (isGif) gifs += 1;
           else videos += 1;
           const poster = typeof item.thumbnail_url === 'string' && item.thumbnail_url.startsWith('https://pbs.twimg.com/')

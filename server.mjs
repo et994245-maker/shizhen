@@ -251,8 +251,8 @@ function embeddedPlayer(url) {
     if (/^[\w-]{11}$/.test(id ?? '')) return { youtube: id };
   }
   if (host === 'x.com' || host === 'twitter.com') {
-    const post = /^\/([\w]{1,15})\/status\/(\d+)(?:\/(photo|video)\/([1-4]))?(?:\/|$)/.exec(url.pathname);
-    if (post) return { xPost: { user: post[1], id: post[2], photoIndex: post[3] === 'photo' ? Number(post[4]) : undefined } };
+    const post = /^\/(?:i\/web|([\w]{1,15}))\/status\/(\d+)(?:\/(photo|video)\/([1-4]))?(?:\/|$)/.exec(url.pathname);
+    if (post) return { xPost: { user: post[1] || 'i', id: post[2], photoIndex: post[3] === 'photo' ? Number(post[4]) : undefined } };
   }
   if (host === 'bilibili.com') {
     const id = /^\/video\/((?:BV[\w]+|av\d+))(?:\/|$)/i.exec(url.pathname)?.[1];
