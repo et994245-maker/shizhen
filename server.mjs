@@ -43,6 +43,7 @@ const extToMedia = {
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/gif-encoder.js': ['gif-encoder.js', 'text/javascript; charset=utf-8'],
   '/glass-engine.js': ['glass-engine.js', 'text/javascript; charset=utf-8'],
   '/glass.js': ['glass.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
@@ -250,8 +251,8 @@ function embeddedPlayer(url) {
     if (/^[\w-]{11}$/.test(id ?? '')) return { youtube: id };
   }
   if (host === 'x.com' || host === 'twitter.com') {
-    const post = /^\/([\w]{1,15})\/status\/(\d+)(?:\/photo\/([1-4]))?(?:\/|$)/.exec(url.pathname);
-    if (post) return { xPost: { user: post[1], id: post[2], photoIndex: Number(post[3]) || undefined } };
+    const post = /^\/([\w]{1,15})\/status\/(\d+)(?:\/(photo|video)\/([1-4]))?(?:\/|$)/.exec(url.pathname);
+    if (post) return { xPost: { user: post[1], id: post[2], photoIndex: post[3] === 'photo' ? Number(post[4]) : undefined } };
   }
   if (host === 'bilibili.com') {
     const id = /^\/video\/((?:BV[\w]+|av\d+))(?:\/|$)/i.exec(url.pathname)?.[1];
@@ -596,19 +597,22 @@ async function extractTelegram(url, signal) {
       .filter((_i, element) => html(element).attr('data-post')?.toLowerCase() === target);
     const found = [];
     const localSeen = new Set();
-    const pushMedia = (value, kind) => {
+    const pushMedia = (value, kind, gif = false) => {
       if (!value) return;
       let mediaUrl;
       try { mediaUrl = publicUrl(value); } catch { return; }
       if (!telegramMediaHost(mediaUrl.hostname) || localSeen.has(mediaUrl.href)) return;
       localSeen.add(mediaUrl.href);
-      found.push({ kind, url: mediaUrl.href });
+      found.push({ kind, url: mediaUrl.href, ...(gif ? { gif: true } : {}) });
     };
     post.find('video, .tgme_widget_message_photo_wrap[style]').each((_i, element) => {
       const el = html(element);
       if (element.tagName === 'video') {
         const src = el.attr('src') || el.attr('data-src') || el.find('source[src], source[data-src]').first().attr('src') || el.find('source[data-src]').first().attr('data-src');
-        pushMedia(src, 'video');
+        const player = el.closest('.tgme_widget_message_video_player');
+        const durationLabel = player.find('.tgme_widget_message_video_duration').text().trim();
+        const isGif = el.attr('loop') !== undefined || /^gif$/i.test(durationLabel);
+        pushMedia(src, 'video', isGif);
       } else {
         const photo = /url\(['"]?(https:\/\/[^'")]+)['"]?\)/.exec(el.attr('style') ?? '')?.[1];
         pushMedia(photo, 'image');
@@ -645,7 +649,8 @@ async function extractTelegram(url, signal) {
       files.push({
         kind: item.kind,
         url: item.url,
-        label: (item.kind === 'image' ? '图片 ' : '视频 ') + (files.length + 1)
+        ...(item.gif ? { gif: true } : {}),
+        label: (item.kind === 'image' ? '图片 ' : item.gif ? 'GIF 动图 ' : '视频 ') + (files.length + 1)
       });
     }
   };
@@ -724,8 +729,19 @@ async function extract(url, signal) {
       url: image.fullsize,
       ...(typeof image.thumb === 'string' && httpsURL(image.thumb)?.hostname === 'cdn.bsky.app' ? { thumbnail: image.thumb } : {})
     }));
+    const extUri = embed?.external?.uri ?? embed?.media?.external?.uri;
+    const extUrl = httpsURL(extUri);
+    if (!files.length && extUrl && /^(?:(?:media|c)\.tenor\.com|(?:media\d*|i)\.giphy\.com)$/i.test(extUrl.hostname)) {
+      const isDirectGif = /\.gif$/i.test(extUrl.pathname);
+      files.push({
+        kind: isDirectGif ? 'image' : 'video',
+        gif: true,
+        label: 'GIF 动图',
+        url: extUrl.href
+      });
+    }
     if (files.length) return { platform: 'Bluesky', files };
-    throw new RequestError('这个 Bluesky 帖子没有可下载的公开图片。', 422, 'unsupported');
+    throw new RequestError('这个 Bluesky 帖子没有可下载的公开图片或 GIF。', 422, 'unsupported');
   }
   const item = url.hostname === 'archive.org' && /^\/details\/([\w.-]+)\/?$/.exec(url.pathname);
   if (item) {
@@ -758,8 +774,20 @@ async function extract(url, signal) {
     const { type, bytes, format } = media(request.response, request.url);
     const resolved = request.url.href;
     setCachedMeta(resolved, { type, format, bytes });
-    if (type.startsWith('image/')) return { files: [{ kind: 'image', label: '图片', url: resolved }] };
-    return { url: resolved, filename: 'video.' + format, format, bytes };
+    if (type.startsWith('image/')) {
+      const isGif = type === 'image/gif';
+      return { files: [{ kind: 'image', ...(isGif ? { gif: true } : {}), label: isGif ? 'GIF 动图' : '图片', url: resolved }] };
+    }
+    const isGifVideo =
+      (request.url.hostname === 'video.twimg.com' && request.url.pathname.startsWith('/tweet_video/')) ||
+      /^(?:(?:media|c)\.tenor\.com|(?:media\d*|i)\.giphy\.com)$/i.test(request.url.hostname);
+    return {
+      url: resolved,
+      filename: (isGifVideo ? 'animation.' : 'video.') + format,
+      format,
+      bytes,
+      ...(isGifVideo ? { gif: true } : {})
+    };
   } finally {
     request.response.destroy();
   }

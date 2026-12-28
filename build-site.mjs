@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 const entries = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/gif-encoder.js': ['gif-encoder.js', 'text/javascript; charset=utf-8'],
   '/glass-engine.js': ['glass-engine.js', 'text/javascript; charset=utf-8'],
   '/glass.js': ['glass.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],

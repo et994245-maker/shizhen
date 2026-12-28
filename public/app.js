@@ -167,7 +167,21 @@ function imageThumbnail(file) {
   return null;
 }
 
-function mediaPreview(kind, label, src, thumbnail = null, fallback = null, { highPriority = false } = {}) {
+function isKnownGifVideoUrl(href) {
+  if (!href) return false;
+  try {
+    const url = new URL(href, location.href);
+    return (
+      (url.hostname === 'video.twimg.com' && url.pathname.startsWith('/tweet_video/')) ||
+      /^(?:media|c)\.tenor\.com$/i.test(url.hostname) ||
+      /^(?:media\d*|i)\.giphy\.com$/i.test(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function mediaPreview(kind, label, src, thumbnail = null, fallback = null, { highPriority = false, gif = false } = {}) {
   const frame = document.createElement('div');
   frame.className = 'media-preview';
   const isImage = kind === 'image';
@@ -279,7 +293,15 @@ function mediaPreview(kind, label, src, thumbnail = null, fallback = null, { hig
   } else {
     media.controls = true;
     media.playsInline = true;
-    media.preload = 'none';
+    if (gif) {
+      media.autoplay = true;
+      media.loop = true;
+      media.muted = true;
+      media.preload = 'auto';
+      frame.dataset.gifPreview = '1';
+    } else {
+      media.preload = 'none';
+    }
     media.setAttribute('aria-label', label);
     const recovery = document.createElement('div');
     recovery.className = 'preview-recovery';
@@ -507,15 +529,15 @@ function albumImage(href, index, remaining, signal) {
   }, signal);
 }
 
-function fileSaveActions(link, name, { auxiliary, image = false } = {}) {
-  const kind = image ? '图片' : '视频';
+function fileSaveActions(link, name, { auxiliary, image = false, gif = false, allowGifConvert = false } = {}) {
+  const kind = image ? '图片' : gif ? 'GIF 动图' : '视频';
   const container = document.createElement('div');
   container.className = 'video-save-actions';
   const row = document.createElement('div');
   row.className = 'actions video-save-row';
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'video-save';
+  button.className = gif ? 'video-share-secondary' : 'video-save';
   button.textContent = '存到相册';
   const message = document.createElement('p');
   message.className = 'video-save-message';
@@ -526,14 +548,25 @@ function fileSaveActions(link, name, { auxiliary, image = false } = {}) {
   progress.setAttribute('aria-label', kind + '准备进度');
   progress.hidden = true;
   const canShare = typeof navigator.share === 'function';
-  link.classList.toggle('primary-download', !canShare);
+  let gifButton;
+  if (!image && (gif || allowGifConvert)) {
+    gifButton = document.createElement('button');
+    gifButton.type = 'button';
+    gifButton.className = gif ? 'video-save gif-action' : 'gif-action';
+    gifButton.textContent = gif ? '下载 GIF 动图' : '转为 GIF';
+  }
+  link.classList.toggle('primary-download', !canShare && !gif);
+  if (gif && gifButton) row.append(gifButton);
   if (canShare) row.append(button);
   row.append(link);
+  if (!gif && gifButton) row.append(gifButton);
   if (auxiliary) row.append(auxiliary);
   container.append(row, message, progress);
 
   let preparing;
   let ready;
+  let gifPreparing;
+  let readyGif;
   const report = text => {
     message.textContent = text;
     message.hidden = !text;
@@ -542,13 +575,86 @@ function fileSaveActions(link, name, { auxiliary, image = false } = {}) {
     preparing?.abort();
     preparing = undefined;
     ready = undefined;
+    gifPreparing?.abort();
+    gifPreparing = undefined;
+    readyGif = undefined;
     progress.hidden = true;
     progress.removeAttribute('value');
     button.disabled = false;
     button.textContent = '存到相册';
+    if (gifButton) {
+      gifButton.disabled = false;
+      gifButton.textContent = gif ? '下载 GIF 动图' : '转为 GIF';
+    }
     report('');
   };
   cancelFilePreparations.add(reset);
+
+  const triggerGifDownload = file => {
+    const anchor = document.createElement('a');
+    const blobUrl = URL.createObjectURL(file);
+    anchor.href = blobUrl;
+    anchor.download = file.name;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  };
+
+  if (gifButton) {
+    gifButton.addEventListener('click', async () => {
+      if (readyGif) {
+        triggerGifDownload(readyGif);
+        report('已重新下载 GIF 动图（' + sizeLabel(readyGif.size) + '）。');
+        return;
+      }
+      const active = new AbortController();
+      gifPreparing = active;
+      gifButton.disabled = true;
+      gifButton.textContent = '正在生成 GIF…';
+      progress.hidden = false;
+      progress.removeAttribute('value');
+      report('正在读取画面并生成标准 GIF 动图…');
+      const sourceUrl = new URL(link.href, location.href);
+      if (sourceUrl.pathname === '/demo.mp4') sourceUrl.searchParams.delete('download');
+      else if (sourceUrl.origin === location.origin) sourceUrl.searchParams.set('preview', '1');
+      try {
+        const { convertVideoToGif } = await import('/gif-encoder.js');
+        if (gifPreparing !== active) return;
+        const { file, clipped } = await convertVideoToGif(sourceUrl.href, {
+          name: name.replace(/\.[^.]+$/, ''),
+          signal: active.signal,
+          onProgress: state => {
+            if (gifPreparing !== active) return;
+            if (state.phase === 'encode' && state.total > 0) {
+              progress.max = state.total;
+              progress.value = state.current;
+              const pct = Math.round(state.ratio * 100);
+              report('正在生成 GIF 动图 · ' + pct + '%（' + state.current + ' / ' + state.total + ' 帧）');
+            }
+          }
+        });
+        if (gifPreparing !== active) return;
+        readyGif = file;
+        triggerGifDownload(file);
+        gifButton.textContent = '再次下载 GIF';
+        report('GIF 动图已生成（' + sizeLabel(file.size) + '）并开始下载' + (clipped ? '（已截取前 15 秒）' : '') + '。');
+      } catch (error) {
+        if (gifPreparing === active && error?.name !== 'AbortError') {
+          report(error?.message || 'GIF 生成失败，请重试或直接下载 MP4。');
+        }
+      } finally {
+        if (gifPreparing === active) {
+          gifPreparing = undefined;
+          progress.hidden = true;
+          progress.removeAttribute('value');
+          gifButton.disabled = false;
+          if (!readyGif) gifButton.textContent = gif ? '下载 GIF 动图' : '转为 GIF';
+        }
+      }
+    });
+  }
+
   const manual = '可点「下载到文件」，再到 iPhone 的「文件」App 打开' + kind + '，选择「分享」→「存储' + kind + '」。';
   const openShare = async () => {
     const file = ready;
@@ -954,8 +1060,10 @@ function showAlbum(data) {
         card.append(zoom, recovery, info, save.container);
       }
     } else {
+      const isGif = Boolean(file.gif || isKnownGifVideoUrl(file.url));
+      if (isGif) link.textContent = '下载原视频 (MP4)';
       const region = document.createElement('div');
-      const save = fileSaveActions(link, 'video-' + (index + 1));
+      const save = fileSaveActions(link, (isGif ? 'gif-' : 'video-') + (index + 1), { gif: isGif, allowGifConvert: true });
       const detail = document.createElement('div');
       detail.className = 'media-meta';
       const detailText = document.createElement('span');
@@ -968,11 +1076,12 @@ function showAlbum(data) {
       let resolution = '';
       let duration = '';
       const updateDetail = () => {
-        detailText.textContent = [actual.format, resolution, duration].filter(Boolean).join(' · ');
+        const formatLabel = isGif ? 'GIF 动图' : actual.format;
+        detailText.textContent = [formatLabel, resolution, duration].filter(Boolean).join(' · ');
       };
       const variants = [file, ...(file.variants ?? [])];
       const downloadHref = variant => '/api/download?' + new URLSearchParams({
-        url: variant.url, social: '1', name: 'media-video-' + (index + 1)
+        url: variant.url, social: '1', name: 'media-' + (isGif ? 'gif-' : 'video-') + (index + 1)
       });
       const choose = variant => {
         const current = ++generation;
@@ -1001,9 +1110,9 @@ function showAlbum(data) {
         const compatible = variant.playback ? '/api/download?' + new URLSearchParams({
           url: variant.playback, social: '1', preview: '1'
         }) : null;
-        const preview = mediaPreview('video', file.label, compatible || originalPreview, file.poster, compatible ? originalPreview : null);
+        const preview = mediaPreview('video', file.label, compatible || originalPreview, file.poster, compatible ? originalPreview : null, { gif: isGif });
         const video = preview.querySelector('video');
-        if (data.files.length === 1 && !file.poster) video.preload = 'metadata';
+        if (!isGif && data.files.length === 1 && !file.poster) video.preload = 'metadata';
         video.addEventListener('loadedmetadata', () => {
           if (current !== generation || !Number.isFinite(video.duration)) return;
           if (video.videoWidth && video.videoHeight) preview.style.aspectRatio = video.videoWidth + ' / ' + video.videoHeight;
@@ -1051,9 +1160,14 @@ function showAlbum(data) {
   }
   album.replaceChildren(...heading, multi ? enableImageSelection(list, selection) : list);
   album.hidden = false;
-  const videoCount = data.files.length - gallery.length;
+  const gifVideoCount = data.files.filter(file => file.kind !== 'image' && (file.gif || isKnownGifVideoUrl(file.url))).length;
+  const gifImageCount = data.files.filter(file => file.kind === 'image' && (file.gif || /\.gif(?:[?#]|$)/i.test(file.url))).length;
+  const gifCount = gifVideoCount + gifImageCount;
+  const imageCount = gallery.length - gifImageCount;
+  const videoCount = data.files.length - gallery.length - gifVideoCount;
   showResultTools([
-    gallery.length ? gallery.length + ' 张图片' : '',
+    imageCount ? imageCount + ' 张图片' : '',
+    gifCount ? gifCount + ' 张 GIF 动图' : '',
     videoCount ? videoCount + ' 段视频' : ''
   ].filter(Boolean).join(' · '));
   showStatus('');
@@ -1062,8 +1176,8 @@ function showAlbum(data) {
 function xPostFromLink(link) {
   const url = new URL(link);
   if (!/^(?:(?:www|m|mobile)\.)?(?:x|twitter)\.com$/.test(url.hostname)) return null;
-  const match = /^\/([\w]{1,15})\/status\/(\d{1,20})(?:\/photo\/([1-4]))?(?:\/|$)/.exec(url.pathname);
-  return match && { user: match[1], id: match[2], photoIndex: Number(match[3]) };
+  const match = /^\/([\w]{1,15})\/status\/(\d{1,20})(?:\/(photo|video)\/([1-4]))?(?:\/|$)/.exec(url.pathname);
+  return match && { user: match[1], id: match[2], photoIndex: match[3] === 'photo' ? Number(match[4]) : 0 };
 }
 
 function showPostText(content) {
@@ -1130,6 +1244,7 @@ async function resolveXInBrowser(post, signal) {
         : !article && typeof postText === 'string' && postText.trim() ? { title: 'X 帖子正文', blocks: [{ text: postText }] } : null;
       let pictures = 0;
       let videos = 0;
+      let gifs = 0;
       const files = (Array.isArray(candidates) ? candidates : []).flatMap(item => {
         const isImage = ['photo', 'image'].includes(item?.type);
         if (isImage) {
@@ -1147,10 +1262,12 @@ async function resolveXInBrowser(post, signal) {
             return [{ url: url.href, label: '图片 ' + pictures, kind: 'image' }];
           }
           if (url.origin !== 'https://video.twimg.com') return [];
-          videos += 1;
+          const isGif = ['gif', 'animated_gif'].includes(item?.type) || url.pathname.startsWith('/tweet_video/');
+          if (isGif) gifs += 1;
+          else videos += 1;
           const poster = typeof item.thumbnail_url === 'string' && item.thumbnail_url.startsWith('https://pbs.twimg.com/')
             ? item.thumbnail_url : undefined;
-          return [{ url: url.href, label: '视频 ' + videos, kind: 'video', poster }];
+          return [{ url: url.href, label: isGif ? 'GIF 动图 ' + gifs : '视频 ' + videos, kind: 'video', gif: isGif, poster }];
         } catch { return []; }
       });
       if (files.length || content) return { title: content ? 'X 媒体' : postText || 'X 帖子', files, content };
@@ -1235,10 +1352,12 @@ async function saveCatboxVideo(url) {
 
 function showVideo(video, href) {
   direct = video.url;
-  document.querySelector('#filename').textContent = video.filename;
-  document.querySelector('#meta').textContent = video.format.toUpperCase();
+  const isGif = Boolean(video.gif || isKnownGifVideoUrl(video.url));
+  document.querySelector('#filename').textContent = isGif ? video.filename.replace(/\.[^.]+$/, '.gif') : video.filename;
+  document.querySelector('#meta').textContent = isGif ? 'GIF 动图' : video.format.toUpperCase();
   download.href = href;
-  const save = fileSaveActions(download, video.filename, { auxiliary: copy });
+  download.textContent = isGif ? '下载原视频 (MP4)' : '下载到文件';
+  const save = fileSaveActions(download, video.filename, { auxiliary: copy, gif: isGif, allowGifConvert: true });
   const expectation = document.createElement('p');
   expectation.className = 'download-size';
   expectation.textContent = video.bytes ? expectedDownload(video.bytes) : '正在核对文件大小…';
@@ -1249,21 +1368,21 @@ function showVideo(video, href) {
   addTrackedSave(save.container, download);
   videoSaveArea.replaceChildren(save.container);
   const preview = video.relay ? href + '?preview=1' : href.startsWith('/api/') ? href + '&preview=1' : video.url;
-  const frame = mediaPreview('video', video.filename, preview, null, video.relay ? video.url : null);
+  const frame = mediaPreview('video', video.filename, preview, null, video.relay ? video.url : null, { gif: isGif });
   const player = frame.querySelector('video');
-  player.preload = 'metadata';
+  if (!isGif) player.preload = 'metadata';
   player.addEventListener('loadedmetadata', () => {
     if (!Number.isFinite(player.duration)) return;
     const seconds = Math.floor(player.duration);
     const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
     frame.style.aspectRatio = player.videoWidth + ' / ' + player.videoHeight;
     if (frame.isConnected) document.querySelector('#meta').textContent =
-      [video.format.toUpperCase(), player.videoWidth + ' × ' + player.videoHeight, time].join(' · ');
+      [isGif ? 'GIF 动图' : video.format.toUpperCase(), player.videoWidth + ' × ' + player.videoHeight, time].join(' · ');
   });
   singlePreview.replaceChildren(frame);
   singlePreview.hidden = false;
   result.hidden = false;
-  showResultTools('1 段视频');
+  showResultTools(isGif ? '1 张 GIF 动图' : '1 段视频');
   showStatus('');
 }
 
