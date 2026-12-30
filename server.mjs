@@ -271,7 +271,11 @@ async function publicJson(url, signal) {
 
 function douyinWork(url) {
   if (!url || !['www.douyin.com', 'm.douyin.com', 'douyin.com', 'www.iesdouyin.com'].includes(url.hostname)) return null;
-  return /^\/(?:share\/)?(video|shipin|note)\/(\d{10,24})\/?$/.exec(url.pathname)?.slice(1);
+  const pathMatch = /^\/(?:share\/)?(video|shipin|note|slides)\/(\d{10,24})\/?$/.exec(url.pathname);
+  if (pathMatch) return [pathMatch[1] === 'slides' ? 'note' : pathMatch[1], pathMatch[2]];
+  const modalId = url.searchParams.get('modal_id');
+  if (/^\d{10,24}$/.test(modalId ?? '')) return ['video', modalId];
+  return null;
 }
 
 function douyinPlayback(url) {
@@ -313,22 +317,90 @@ async function readDouyinVideo(url, range, signal) {
   throw new Error('Too many Douyin media redirects');
 }
 
+function buildDouyinPlaybackUrl(videoId) {
+  const params = new URLSearchParams({ line: '0', logo_name: 'aweme_diversion_search', ratio: '720p', video_id: videoId });
+  return new URL('https://aweme.snssdk.com/aweme/v1/play/?' + params);
+}
+
+async function resolveDouyinFromSharePage(kind, id, signal) {
+  const sharePath = kind === 'note' ? 'slides' : 'video';
+  for (const type of new Set([kind === 'note' ? 'note' : 'video', sharePath])) {
+    const res = await fetch('https://www.iesdouyin.com/share/' + type + '/' + id + '/', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+      },
+      redirect: 'follow',
+      signal: timeoutSignal(signal, 6000)
+    }).catch(() => null);
+    if (!res?.ok) {
+      await res?.body?.cancel();
+      continue;
+    }
+    const html = await res.text();
+    const match = /window\._ROUTER_DATA\s*=\s*(\{[\s\S]*?\})<\/script>/.exec(html);
+    if (!match) continue;
+    const router = JSON.parse(match[1]);
+    const loader = router?.loaderData ?? {};
+    const pageData = Object.values(loader).find(entry => entry?.videoInfoRes?.item_list?.length);
+    const item = pageData?.videoInfoRes?.item_list?.[0];
+    if (!item) continue;
+    if (Array.isArray(item.images) && item.images.length) {
+      const photos = item.images
+        .map(img => (Array.isArray(img?.url_list) ? img.url_list.map(u => httpsURL(u)).find(douyinPhoto) : null))
+        .filter(Boolean);
+      const files = [...new Set(photos.map(photo => photo.href))].slice(0, 100)
+        .map((href, index) => ({ url: href, label: '图片 ' + (index + 1), kind: 'image' }));
+      if (files.length) {
+        return {
+          album: {
+            platform: '抖音',
+            title: typeof item.desc === 'string' && item.desc.trim() ? item.desc.slice(0, 500) : '抖音图文',
+            files
+          }
+        };
+      }
+    }
+    const uri = item.video?.play_addr?.uri;
+    if (typeof uri === 'string' && /^[\w-]{1,120}$/.test(uri) && !/\.mp3$/i.test(uri)) {
+      return { playback: buildDouyinPlaybackUrl(uri) };
+    }
+  }
+  return null;
+}
+
 async function extractDouyin(url, signal) {
-  const shortCode = url.hostname === 'v.douyin.com' ? /^\/([a-z0-9]+)\/?$/i.exec(url.pathname)?.[1] : null;
+  const shortCode = url.hostname === 'v.douyin.com' ? /^\/([\w-]+)\/?$/i.exec(url.pathname)?.[1] : null;
   let work = shortCode ? null : douyinWork(url);
   const knownId = shortCode && verifiedDouyinShorts.get(shortCode);
   if (knownId) work = ['video', knownId];
   if (!work && shortCode) {
-    const short = await fetch(url.origin + url.pathname, { redirect: 'manual', signal: timeoutSignal(signal, 5000) });
-    const next = httpsURL(short.headers.get('location'), url);
-    await short.body?.cancel();
-    work = douyinWork(next);
+    let current = new URL(url.origin + url.pathname);
+    for (let hop = 0; hop < 4 && current && !work; hop++) {
+      const short = await fetch(current, { redirect: 'manual', signal: timeoutSignal(signal, 5000) });
+      const next = httpsURL(short.headers.get('location'), current);
+      await short.body?.cancel();
+      if (!next) break;
+      work = douyinWork(next);
+      current = next;
+    }
   }
   if (!work) return null;
   const [kind, id] = work;
   const verified = verifiedDouyinWorks.get(id);
+  if (verified) {
+    const { videoId, bytes } = verified;
+    const playback = buildDouyinPlaybackUrl(videoId);
+    return {
+      url: playback.href, filename: 'douyin-' + id + '.mp4',
+      format: 'mp4', bytes, platform: '抖音'
+    };
+  }
   let playback;
-  if (!verified) try {
+  const directResolved = await resolveDouyinFromSharePage(kind, id, signal).catch(() => null);
+  if (directResolved?.album) return directResolved.album;
+  if (directResolved?.playback) playback = directResolved.playback;
+
+  if (!douyinPlayback(playback)) try {
     const params = new URLSearchParams({ url: 'https://www.douyin.com/' + (kind === 'note' ? 'note' : 'video') + '/' + id });
     const parsed = await fetch(douyinResolver + '?' + params, {
       headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
@@ -349,15 +421,6 @@ async function extractDouyin(url, signal) {
       }
     } else await parsed.body?.cancel();
   } catch {}
-  if (verified) {
-    const { videoId, bytes } = verified;
-    const params = new URLSearchParams({ line: '0', logo_name: 'aweme_diversion_search', ratio: '720p', video_id: videoId });
-    playback = new URL('https://aweme.snssdk.com/aweme/v1/play/?' + params);
-    return {
-      url: playback.href, filename: 'douyin-' + id + '.mp4',
-      format: 'mp4', bytes, platform: '抖音'
-    };
-  }
   if (!douyinPlayback(playback)) return null;
   const probe = await readDouyinVideo(playback, 'bytes=0-31', timeoutSignal(signal, 10000))
     .catch(() => readDouyinVideo(playback, null, timeoutSignal(signal, 10000)));
@@ -482,7 +545,7 @@ function pinterestMedia(url) {
 async function extractPinterest(url, signal) {
   let target = url;
   const reqSignal = timeoutSignal(signal, 9000);
-  if (target.hostname === 'pin.it' && /^\/[a-z0-9]+\/?$/i.test(target.pathname)) {
+  if (target.hostname === 'pin.it' && /^\/[\w-]+\/?$/i.test(target.pathname)) {
     const short = await fetch(target.origin + target.pathname, { redirect: 'manual', signal: reqSignal });
     target = httpsURL(short.headers.get('location'), target);
     await short.body?.cancel();
@@ -524,7 +587,7 @@ function tiktokMedia(url) {
 async function extractTikTok(url, signal) {
   let target = url;
   const reqSignal = timeoutSignal(signal, 9000);
-  if (['vm.tiktok.com', 'vt.tiktok.com'].includes(target.hostname) && /^\/[a-z0-9]+\/?$/i.test(target.pathname)) {
+  if (['vm.tiktok.com', 'vt.tiktok.com'].includes(target.hostname) && /^\/[\w-]+\/?$/i.test(target.pathname)) {
     const short = await fetch(target.origin + target.pathname, { redirect: 'manual', signal: reqSignal });
     target = httpsURL(short.headers.get('location'), target);
     await short.body?.cancel();

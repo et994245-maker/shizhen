@@ -51,7 +51,11 @@ function httpsURL(value, base) {
 
 function douyinWork(url) {
   if (!url || !['www.douyin.com', 'm.douyin.com', 'douyin.com', 'www.iesdouyin.com'].includes(url.hostname)) return null;
-  return /^\/(?:share\/)?(video|shipin|note)\/(\d{10,24})\/?$/.exec(url.pathname)?.slice(1);
+  const pathMatch = /^\/(?:share\/)?(video|shipin|note|slides)\/(\d{10,24})\/?$/.exec(url.pathname);
+  if (pathMatch) return [pathMatch[1] === 'slides' ? 'note' : pathMatch[1], pathMatch[2]];
+  const modalId = url.searchParams.get('modal_id');
+  if (/^\d{10,24}$/.test(modalId ?? '')) return ['video', modalId];
+  return null;
 }
 
 function douyinPlayback(url) {
@@ -91,15 +95,20 @@ async function downloadDouyinPhoto(request, url, photo) {
 async function extractDouyin(source) {
   let url = httpsURL(source);
   if (!url) return null;
-  const shortCode = url.hostname === 'v.douyin.com' ? /^\/([a-z0-9]+)\/?$/i.exec(url.pathname)?.[1] : null;
+  const shortCode = url.hostname === 'v.douyin.com' ? /^\/([\w-]+)\/?$/i.exec(url.pathname)?.[1] : null;
   let work = shortCode ? null : douyinWork(url);
   const knownId = shortCode && verifiedDouyinShorts.get(shortCode);
   if (knownId) work = ['video', knownId];
   if (!work && shortCode) {
-    const short = await fetch(url.origin + url.pathname, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
-    url = httpsURL(short.headers.get('location'), url);
-    await short.body?.cancel();
-    work = douyinWork(url);
+    let current = new URL(url.origin + url.pathname);
+    for (let hop = 0; hop < 4 && current && !work; hop++) {
+      const short = await fetch(current, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      const next = httpsURL(short.headers.get('location'), current);
+      await short.body?.cancel();
+      if (!next) break;
+      work = douyinWork(next);
+      current = next;
+    }
   }
   if (!work) return null;
   const [kind, id] = work;
@@ -203,7 +212,7 @@ async function extractPinterest(source) {
   let url = httpsURL(source);
   if (!url) return null;
   const signal = AbortSignal.timeout(9000);
-  if (url.hostname === 'pin.it' && /^\/[a-z0-9]+\/?$/i.test(url.pathname)) {
+  if (url.hostname === 'pin.it' && /^\/[\w-]+\/?$/i.test(url.pathname)) {
     const short = await fetch(url.origin + url.pathname, { redirect: 'manual', signal });
     url = httpsURL(short.headers.get('location'), url);
     await short.body?.cancel();
@@ -246,7 +255,7 @@ async function extractTikTok(source) {
   let url = httpsURL(source);
   if (!url) return null;
   const signal = AbortSignal.timeout(9000);
-  if (['vm.tiktok.com','vt.tiktok.com'].includes(url.hostname) && /^\/[a-z0-9]+\/?$/i.test(url.pathname)) {
+  if (['vm.tiktok.com','vt.tiktok.com'].includes(url.hostname) && /^\/[\w-]+\/?$/i.test(url.pathname)) {
     const short = await fetch(url.origin + url.pathname, { redirect: 'manual', signal });
     url = httpsURL(short.headers.get('location'), url);
     await short.body?.cancel();
