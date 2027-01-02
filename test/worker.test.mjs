@@ -176,3 +176,39 @@ test('Telegram CDN download handles cdn-telegram.org and octet-stream mp4 respon
   assert.equal(res.headers.get('x-media-format'), 'mp4');
   assert.equal(res.headers.get('x-media-bytes'), '1024');
 });
+
+test('Douyin resolves short links containing underscores and modal_id URLs', async t => {
+  const id = '7717108009989623066';
+  const playback = 'https://aweme.snssdk.com/aweme/v1/play/?line=0&ratio=720p&video_id=v0300fg10000dccao97og65o3koeljeg';
+  t.mock.method(globalThis, 'fetch', async input => {
+    const u = new URL(input);
+    if (u.hostname === 'v.douyin.com' && u.pathname === '/BnQPe_PdkQ4/') {
+      return new Response(null, { status: 302, headers: { location: 'https://www.iesdouyin.com/share/video/' + id + '/' } });
+    }
+    if (u.hostname === 'api.suyanw.cn') {
+      return Response.json({ code: 200, data: { url: playback, images: [] } });
+    }
+    if (u.hostname === 'aweme.snssdk.com') {
+      return new Response(null, { status: 302, headers: { location: 'https://v5-dy.zjcdn.com/clip.mp4' } });
+    }
+    if (u.hostname === 'v5-dy.zjcdn.com') {
+      return new Response(new Uint8Array(32), {
+        status: 206,
+        headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-31/18450158', 'content-length': '32' }
+      });
+    }
+    return new Response('', { status: 404 });
+  });
+
+  const shortRes = await call('/api/extract?' + new URLSearchParams({ url: 'https://v.douyin.com/BnQPe_PdkQ4/' }));
+  assert.equal(shortRes.status, 200);
+  const shortBody = await shortRes.json();
+  assert.equal(shortBody.platform, '抖音');
+  assert.equal(shortBody.filename, 'douyin-' + id + '.mp4');
+  assert.equal(shortBody.bytes, 18450158);
+
+  const modalRes = await call('/api/extract?' + new URLSearchParams({ url: 'https://www.douyin.com/jingxuan?modal_id=' + id }));
+  assert.equal(modalRes.status, 200);
+  assert.equal((await modalRes.json()).filename, 'douyin-' + id + '.mp4');
+});
+
